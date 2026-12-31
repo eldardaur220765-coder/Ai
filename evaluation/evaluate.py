@@ -1,10 +1,14 @@
 import argparse
 import json
 import re
+import sys
 from pathlib import Path
 
 import torch
 from tokenizers import Tokenizer
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
 
 from chat import generate_text, load_model
 
@@ -24,8 +28,7 @@ def audit_exact_dialogue_overlap(questions):
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                messages = record.get("messages", [])
-                for message in messages:
+                for message in record.get("messages", []):
                     if message.get("role") == "user":
                         known_user_texts.add(normalize(message.get("content", "")))
                 if record.get("q") or record.get("question"):
