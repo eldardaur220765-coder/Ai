@@ -1,0 +1,63 @@
+name: RussianAI checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install --upgrade pip && pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Tiny end-to-end training smoke test
+        run: |
+          python - <<'PY'
+          import numpy as np
+          from pathlib import Path
+          from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
+
+          special = ["[UNK]", "[PAD]", "<|bos|>", "<|end|>", "<|system|>", "<|user|>", "<|assistant|>"]
+          tokenizer = Tokenizer(models.BPE(unk_token="[UNK]"))
+          tokenizer.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False)
+          tokenizer.decoder = decoders.ByteLevel()
+          trainer = trainers.BpeTrainer(
+              vocab_size=400,
+              min_frequency=1,
+              special_tokens=special,
+              initial_alphabet=pre_tokenizers.ByteLevel.alphabet(),
+          )
+          corpus = ["Привет, мир! Это тест собственной русской модели."] * 100
+          tokenizer.train_from_iterator(corpus, trainer=trainer)
+          Path("artifacts").mkdir(exist_ok=True)
+          tokenizer.save("artifacts/tokenizer.json")
+          ids = []
+          for text in corpus:
+              ids.extend(tokenizer.encode(text).ids)
+              ids.append(tokenizer.token_to_id("<|end|>"))
+          Path("data/processed").mkdir(parents=True, exist_ok=True)
+          np.asarray(ids, dtype=np.uint32).tofile("data/processed/smoke.bin")
+          PY
+          python train.py --stage pretrain --profile tiny --data data/processed/smoke.bin --tokenizer artifacts/tokenizer.json --steps 2 --batch-size 2 --seq-len 32 --save-every 1 --log-every 1 --out checkpoints/ci-smoke
+
+      - name: Verify checkpoint checksum
+        run: python -c "from russian_ai.utils import verify_sha256; verify_sha256('checkpoints/ci-smoke/last.pt'); print('SHA-256 OK')"
