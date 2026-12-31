@@ -1,11 +1,36 @@
 import argparse
 import json
+import re
 from pathlib import Path
 
 import torch
 from tokenizers import Tokenizer
 
 from chat import generate_text, load_model
+
+
+def normalize(text):
+    return re.sub(r"\s+", " ", str(text)).strip().casefold()
+
+
+def audit_exact_dialogue_overlap(questions):
+    known_user_texts = set()
+    for path in (Path("data/raw/dialogues.jsonl"), Path("data/seed_dialogues.jsonl")):
+        if not path.exists():
+            continue
+        with path.open("r", encoding="utf-8") as source:
+            for line in source:
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                messages = record.get("messages", [])
+                for message in messages:
+                    if message.get("role") == "user":
+                        known_user_texts.add(normalize(message.get("content", "")))
+                if record.get("q") or record.get("question"):
+                    known_user_texts.add(normalize(record.get("q") or record.get("question")))
+    return [question for question in questions if normalize(question) in known_user_texts]
 
 
 def main():
@@ -33,6 +58,7 @@ def main():
     questions = [line.strip() for line in questions_path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if len(questions) != 30:
         raise SystemExit(f"Expected exactly 30 holdout questions, found {len(questions)}.")
+    exact_matches = audit_exact_dialogue_overlap(questions)
 
     tokenizer = Tokenizer.from_file(args.tokenizer)
     model, checkpoint = load_model(args.checkpoint, device)
@@ -59,9 +85,14 @@ def main():
         f"- Шаг checkpoint: {checkpoint.get('step')}",
         f"- Устройство: {device}",
         "- Это сырые генерации модели; ответы не исправлялись вручную.",
-        "- Вопросы отделены от seed-набора, но точное отсутствие пересечений со всеми внешними корпусами требует отдельного аудита.",
+        f"- Точных совпадений формулировок с user-сообщениями в двух проверенных файлах: {len(exact_matches)} из 30.",
+        "- Эта проверка не доказывает отсутствие смысловых пересечений или совпадений со всеми внешними корпусами.",
         "",
     ]
+    if exact_matches:
+        lines.extend(["## Совпавшие вопросы", ""])
+        lines.extend([f"- {question}" for question in exact_matches])
+        lines.append("")
     for index, (question, answer) in enumerate(answers, start=1):
         lines.extend([f"## {index}. {question}", "", answer or "[пустая генерация]", ""])
     output.write_text("\n".join(lines), encoding="utf-8")
