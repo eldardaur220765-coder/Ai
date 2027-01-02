@@ -24,56 +24,75 @@
 
 Python 3.10+ и PyTorch 2.2+:
 
-```bash
-python -m venv .venv
-# Windows:
-.venv\Scripts\activate
-# Linux/macOS:
-source .venv/bin/activate
-
-pip install -r requirements.txt
-python system_check.py
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe system_check.py
 ```
 
-Помести разрешённые русские тексты в `data/raw/pretrain/`, по возможности сохраняя их раздельно по источникам. Для подготовки диалогов:
+В базовых зависимостях намеренно нет пакета Hugging Face `datasets` и его зависимости `xxhash`. Диалоговый CSV загружается стандартной библиотекой Python, чтобы установка проекта не требовала этого тяжёлого набора зависимостей.
 
-```bash
-python data/download_dialogues.py --max-dialogues 50000
+## Разговорные данные
+
+Загрузи и отфильтруй 50 000 пар:
+
+```powershell
+.\.venv\Scripts\python.exe data/download_dialogues.py --max-dialogues 50000 --min-dialogues 20000
 ```
 
-Команда загружает открытый CC0-набор коротких русских диалогов и сохраняет нормализованный JSONL. Данные не копируются в Git-репозиторий.
+Скрипт скачивает CSV размером около 23 МБ из Hugging Face, проверяет столбцы q/a, фильтрует нерусские и дублирующиеся пары, затем сохраняет JSONL в `data/raw/dialogues.jsonl`. CSV и его SHA-256 сохраняются в `data/downloads/`. Если SSL-проверка Windows не позволяет скачать файл, скачай CSV по ссылке из [data/SOURCES.md](data/SOURCES.md) и положи его в `data/downloads/Tiny-Russian-Dialogs.csv`, затем повтори команду. Не отключай проверку TLS-сертификатов.
+
+Набор синтетический и состоит из коротких пар «вопрос → ответ». Он полезен для тестирования и начального дообучения, но не заменяет разнообразные естественные диалоги.
+
+## Предобучение
+
+Помести разрешённые русские тексты в `data/raw/pretrain/`, по возможности сохраняя их раздельно по источникам:
+
+```text
+data/raw/pretrain/
+├── wikipedia/
+├── books/
+└── forums/
+```
+
+Для подготовки Википедии есть необязательный загрузчик. Сначала проверь свободное место: полный XML dump большой:
+
+```powershell
+.\.venv\Scripts\python.exe data/download_wikipedia.py --confirm-download
+```
 
 Обучи токенизатор и подготовь потоки:
 
-```bash
-python tokenizer/train_tokenizer.py --input-dir data/raw/pretrain --vocab-size 16000
-python data/prepare_data.py --tokenizer artifacts/tokenizer.json
+```powershell
+.\.venv\Scripts\python.exe tokenizer/train_tokenizer.py --input-dir data/raw/pretrain --vocab-size 16000
+.\.venv\Scripts\python.exe data/prepare_data.py --tokenizer artifacts/tokenizer.json
 ```
 
 Сначала обязательно запусти короткую проверку:
 
-```bash
-python train.py --stage pretrain --profile tiny --data data/processed/pretrain.bin --steps 10 --batch-size 2 --seq-len 64 --out checkpoints/smoke
+```powershell
+.\.venv\Scripts\python.exe train.py --stage pretrain --profile tiny --data data/processed/pretrain.bin --steps 10 --batch-size 2 --seq-len 64 --out checkpoints/smoke
 ```
 
 Полный профиль запускается только после проверки оборудования, объёма данных и оценки длительности:
 
-```bash
-python train.py --stage pretrain --profile base --data data/processed/pretrain.bin --steps 1000 --out checkpoints/pretrain
-python train.py --stage dialogue --profile base --data data/processed/dialogues.bin --steps 1000 --out checkpoints/dialogue --resume checkpoints/pretrain/last.pt
-python chat.py --checkpoint checkpoints/dialogue/last.pt
-python evaluation/evaluate.py --checkpoint checkpoints/dialogue/last.pt
+```powershell
+.\.venv\Scripts\python.exe train.py --stage pretrain --profile base --data data/processed/pretrain.bin --steps 1000 --out checkpoints/pretrain
+.\.venv\Scripts\python.exe train.py --stage dialogue --profile base --data data/processed/dialogues.bin --steps 1000 --out checkpoints/dialogue --resume checkpoints/pretrain/last.pt
+.\.venv\Scripts\python.exe chat.py --checkpoint checkpoints/dialogue/last.pt
+.\.venv\Scripts\python.exe evaluation/evaluate.py --checkpoint checkpoints/dialogue/last.pt
 ```
 
 Число шагов выше — пример конфигурации, а не утверждение, что этих шагов достаточно для качественной модели. Для продолжения обучения укажи `--resume путь/к/last.pt`. При сохранении рядом появляется SHA-256 sidecar-файл.
 
 ## Данные и лицензии
 
-Смотри [data/SOURCES.md](data/SOURCES.md). Не добавляй в GitHub сырые корпуса, приватные переписки или датасеты без проверенной лицензии. Русская Википедия распространяется на условиях CC BY-SA; при использовании сохраняй требуемую атрибуцию и сведения о лицензии. Открытая лицензия датасета не гарантирует качество примеров — корпуса нужно фильтровать и проверять.
+Смотри [data/SOURCES.md](data/SOURCES.md). Не добавляй в GitHub сырые корпуса, приватные переписки или датасеты без проверенной лицензии. Русская Википедия распространяется на условиях CC BY-SA; при использовании сохраняй требуемую атрибуцию и сведения о лицензии.
 
 ## GitHub Actions
 
-Workflow запускает только тесты и крошечный smoke-test. Он не загружает гигабайты данных и не запускает длительное обучение автоматически. Стандартные GitHub-hosted runners для публичных репозиториев бесплатны, но у каждого hosted job есть лимит времени; стандартный Ubuntu runner имеет 4 CPU и 16 ГБ RAM и не предоставляет GPU. Поэтому Actions годится для проверки кода, но не является постоянным GPU-сервером.
+Workflow запускает только тесты и крошечный smoke-test. Он не загружает гигабайты данных и не запускает длительное обучение автоматически. Стандартные GitHub Actions подходят для проверки кода, но не являются постоянным GPU-сервером.
 
 Длительное обучение сохраняет checkpoint локально на машине, где работает процесс. После остановки перенеси checkpoint обратно и передай его через `--resume`. Не храни большие корпуса и веса непосредственно в Git-коммитах.
 
@@ -81,16 +100,16 @@ Workflow запускает только тесты и крошечный smoke-
 
 Для проверки целостности:
 
-```bash
-python scripts/write_checksums.py
+```powershell
+.\.venv\Scripts\python.exe scripts/write_checksums.py
 ```
 
 Проверка контрольных сумм — это обнаружение случайного повреждения/подмены файлов, а не шифрование или цифровая подпись.
 
 ## Аппаратная диагностика
 
-```bash
-python system_check.py
+```powershell
+.\.venv\Scripts\python.exe system_check.py
 ```
 
 Скрипт показывает CPU, RAM, свободное место, доступность CUDA/MPS и память GPU, если драйвер и PyTorch её предоставляют. До получения этих сведений нельзя честно выбрать режим длительного обучения или оценить его время.
